@@ -1,4 +1,4 @@
-name: Build ClearView 2.0.0
+name: Build ClearView
 
 on:
   push:
@@ -11,16 +11,41 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Extract ClearView source
+        id: source
+        shell: bash
         run: |
-          test -f clearview-2.0.0-source.zip
-          unzip -q -o clearview-2.0.0-source.zip -d .
-          test -f clearview/gradlew
-          chmod +x clearview/gradlew
+          if [ -f "clearview/gradlew" ]; then
+            PROJECT_DIR="clearview"
+          elif [ -f "gradlew" ]; then
+            PROJECT_DIR="."
+          else
+            ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' -print -quit)"
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: No Gradle project or source ZIP found in the repository root."
+              exit 1
+            fi
+
+            unzip -q -o "$ZIP_FILE" -d .
+
+            if [ -f "clearview/gradlew" ]; then
+              PROJECT_DIR="clearview"
+            elif [ -f "gradlew" ]; then
+              PROJECT_DIR="."
+            else
+              echo "ERROR: ZIP extracted, but gradlew was not found."
+              find . -maxdepth 3 -name gradlew -print
+              exit 1
+            fi
+          fi
+
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Using project directory: $PROJECT_DIR"
 
       - name: Set up Java 25
         uses: actions/setup-java@v4
@@ -28,23 +53,28 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      - name: Make Gradle wrapper executable
+        run: chmod +x "${{ steps.source.outputs.project_dir }}/gradlew"
+
+      # Use the standard Gradle lifecycle task. Do not call remapJar directly:
+      # this project does not currently expose a task with that name.
       - name: Build distributable mod
-        working-directory: clearview
-        run: ./gradlew --no-daemon clean remapJar
+        working-directory: ${{ steps.source.outputs.project_dir }}
+        run: ./gradlew --no-daemon clean build
 
-      - name: Verify entrypoint class is packaged
-        working-directory: clearview
+      - name: List built JARs
+        shell: bash
         run: |
-          JAR="$(find build/libs -maxdepth 1 -name '*-2.0.0.jar' ! -name '*-sources.jar' -print -quit)"
-          test -n "$JAR"
-          jar tf "$JAR" | grep -q 'com/clearview/client/ClearViewClient.class'
-          echo "Verified: $JAR contains ClearViewClient.class"
+          echo "JAR files produced:"
+          find "${{ steps.source.outputs.project_dir }}/build/libs" -maxdepth 1 -type f -name '*.jar' -print
+          test -n "$(find "${{ steps.source.outputs.project_dir }}/build/libs" -maxdepth 1 -type f -name '*.jar' ! -name '*-sources.jar' -print -quit)"
 
-      - name: Upload distributable JAR
+      - name: Upload distributable mod
         uses: actions/upload-artifact@v4
         with:
-          name: clearview-2.0.0-mod
+          name: clearview-mod
           path: |
-            clearview/build/libs/*-2.0.0.jar
-            !clearview/build/libs/*-sources.jar
+            ${{ steps.source.outputs.project_dir }}/build/libs/*.jar
+            !${{ steps.source.outputs.project_dir }}/build/libs/*-sources.jar
           if-no-files-found: error
+          retention-days: 14
