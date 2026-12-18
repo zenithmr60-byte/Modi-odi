@@ -163,7 +163,7 @@ jobs:
                   int q = ChunkQualityConfig.quality;
 
                   int renderDistance = ChunkQualityConfig.computeRenderDistance();
-                  int simulationDistance = Math.max(5, renderDistance);
+                  int simulationDistance = ChunkQualityConfig.computeSimulationDistance();
                   double entityScale = 0.5 + 1.5 * (q / 100.0); // 0.5 .. 2.0
                   int biomeBlend = q < 34 ? 0 : (q < 67 ? 1 : 2);
 
@@ -228,11 +228,20 @@ jobs:
                   }
               }
 
-              /** quality 0 -> only the near chunks. quality 100 -> full maxDistance. */
+              /** You always SEE this many chunks. It does not shrink when quality is low. */
               public static int computeRenderDistance() {
-                  int near = Math.max(2, nearChunks);
-                  int max = Math.max(near, maxDistance);
-                  return clamp(near + Math.round((max - near) * quality / 100f), 2, 32);
+                  return clamp(maxDistance, 2, 32);
+              }
+
+              /**
+               * Chunks that are fully "alive" (mobs, redstone, crops tick). quality 0 -> only the
+               * normal chunks, quality 100 -> same as render distance. Far chunks are only drawn.
+               */
+              public static int computeSimulationDistance() {
+                  int render = computeRenderDistance();
+                  int near = clamp(Math.max(5, nearChunks), 5, 32);
+                  int sim = near + Math.round((render - near) * quality / 100f);
+                  return clamp(sim, 5, Math.max(5, render));
               }
 
               public static int clamp(int v, int min, int max) {
@@ -327,7 +336,7 @@ jobs:
               private void refreshInfo() {
                   if (infoButton != null) {
                       infoButton.setMessage(Component.literal(
-                              "Result: render distance " + ChunkQualityConfig.computeRenderDistance()));
+                              "See " + ChunkQualityConfig.computeRenderDistance() + " chunks, active " + ChunkQualityConfig.computeSimulationDistance()));
                   }
               }
 
