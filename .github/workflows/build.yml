@@ -128,7 +128,7 @@ jobs:
 
                   ClientTickEvents.END_CLIENT_TICK.register(client -> {
                       while (openKey.consumeClick()) {
-                          client.setScreen(new ChunkQualityScreen(null));
+                          client.gui.setScreen(new ChunkQualityScreen(null));
                       }
                   });
               }
@@ -310,7 +310,7 @@ jobs:
 
               @Override
               public void onClose() {
-                  this.minecraft.setScreen(parent);
+                  this.minecraft.gui.setScreen(parent);
               }
           }
           FILE_END
