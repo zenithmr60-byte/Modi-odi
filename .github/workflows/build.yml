@@ -9,7 +9,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 25
-      - run: unzip clearview-mod-source.zip
+      - run: unzip "clearview-mod-source (1).zip"
       - run: chmod +x clearview/gradlew
       - run: cd clearview && ./gradlew build
       - uses: actions/upload-artifact@v4
