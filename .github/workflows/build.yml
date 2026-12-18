@@ -105,6 +105,7 @@ jobs:
           import net.minecraft.client.KeyMapping;
           import net.minecraft.client.Minecraft;
           import net.minecraft.client.Options;
+          import net.minecraft.network.chat.Component;
           import net.minecraft.resources.Identifier;
 
           public class ChunkQualityClient implements ClientModInitializer {
@@ -114,6 +115,8 @@ jobs:
                       KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "main"));
 
               private static KeyMapping openKey;
+              private static boolean appliedThisSession = false;
+              private static boolean wasDown = false;
 
               @Override
               public void onInitializeClient() {
@@ -127,7 +130,27 @@ jobs:
                   ));
 
                   ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                      if (client.player == null) {
+                          appliedThisSession = false;
+                          return;
+                      }
+
+                      // Apply saved settings once every time you join a world.
+                      if (!appliedThisSession) {
+                          appliedThisSession = true;
+                          applyToGame();
+                      }
+
+                      boolean clicked = false;
                       while (openKey.consumeClick()) {
+                          clicked = true;
+                      }
+                      boolean down = openKey.isDown();
+                      boolean pressedNow = clicked || (down && !wasDown);
+                      wasDown = down;
+
+                      if (pressedNow && client.gui.screen() == null) {
+                          client.player.sendSystemMessage(Component.literal("[Chunk Quality] Opening settings..."));
                           client.gui.setScreen(new ChunkQualityScreen(null));
                       }
                   });
@@ -169,9 +192,9 @@ jobs:
               /** Chunks around you that always stay normal quality (1 - 8). */
               public static int nearChunks = 2;
               /** Quality of the far area, 0 = lowest, 100 = highest (vanilla). */
-              public static int quality = 100;
+              public static int quality = 50;
               /** Render distance used when quality is 100 (4 - 32). */
-              public static int maxDistance = 12;
+              public static int maxDistance = 16;
 
               private ChunkQualityConfig() {}
 
@@ -186,8 +209,8 @@ jobs:
                       Properties p = new Properties();
                       p.load(in);
                       nearChunks = clamp(Integer.parseInt(p.getProperty("nearChunks", "2")), 1, 8);
-                      quality = clamp(Integer.parseInt(p.getProperty("quality", "100")), 0, 100);
-                      maxDistance = clamp(Integer.parseInt(p.getProperty("maxDistance", "12")), 4, 32);
+                      quality = clamp(Integer.parseInt(p.getProperty("quality", "50")), 0, 100);
+                      maxDistance = clamp(Integer.parseInt(p.getProperty("maxDistance", "16")), 4, 32);
                   } catch (IOException | NumberFormatException e) {
                       System.err.println("[ChunkQuality] Could not read config: " + e);
                   }
