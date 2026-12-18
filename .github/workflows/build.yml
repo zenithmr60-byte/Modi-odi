@@ -1,18 +1,42 @@
-name: build
-on: [push, workflow_dispatch]
+
+name: Build ClearView
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 25
-      - run: unzip "clearview-mod-source (1).zip"
-      - run: chmod +x clearview/gradlew
-      - run: cd clearview && ./gradlew build
-      - uses: actions/upload-artifact@v4
+          java-version: '25'
+          cache: gradle
+
+      - name: Extract source
+        run: |
+          test -f clearview-2.0.0-source.zip
+          unzip -q -o clearview-2.0.0-source.zip -d .
+          chmod +x clearview/gradlew
+
+      - name: Build mod
+        working-directory: clearview
+        run: ./gradlew --no-daemon clean build
+
+      - name: Upload JAR
+        uses: actions/upload-artifact@v4
         with:
-          name: clearview-mod
-          path: clearview/build/libs/clearview-1.0.0.jar
+          name: clearview-2.0.0
+          path: clearview/build/libs/*.jar
+          if-no-files-found: error
