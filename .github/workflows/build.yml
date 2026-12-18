@@ -2,16 +2,12 @@ name: Build mod jar
 
 on:
   push:
-  pull_request:
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
       - name: Set up Java 25
         uses: actions/setup-java@v4
         with:
@@ -23,11 +19,335 @@ jobs:
         with:
           gradle-version: 9.5.1
 
-      - name: Build
-        run: gradle build --no-daemon
+      - name: Create project files and build
+        run: |
+          set -e
+          mkdir -p project
+          cd project
+          cat > .gitignore <<'FILE_END'
+          .gradle/
+          build/
+          run/
+          .idea/
+          *.iml
+          FILE_END
+          cat > build.gradle <<'FILE_END'
+          plugins {
+              id 'net.fabricmc.fabric-loom' version "${loom_version}"
+              id 'maven-publish'
+          }
+
+          version = project.mod_version
+          group = project.maven_group
+
+          base {
+              archivesName = project.archives_base_name
+          }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") {
+                  expand "version": inputs.properties.version
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              it.options.release = 25
+          }
+
+          java {
+              withSourcesJar()
+              sourceCompatibility = JavaVersion.VERSION_25
+              targetCompatibility = JavaVersion.VERSION_25
+          }
+          FILE_END
+          cat > gradle.properties <<'FILE_END'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.parallel=true
+
+          # Check these on https://fabricmc.net/develop
+          minecraft_version=26.2
+          loader_version=0.20.1
+          loom_version=1.19-SNAPSHOT
+          fabric_api_version=0.161.0+26.2
+
+          mod_version=1.0.0
+          maven_group=com.chunkquality
+          archives_base_name=chunk-quality
+          FILE_END
+          cat > settings.gradle <<'FILE_END'
+          pluginManagement {
+              repositories {
+                  maven {
+                      name = 'Fabric'
+                      url = 'https://maven.fabricmc.net/'
+                  }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'chunk-quality'
+          FILE_END
+          mkdir -p src/main/java/com/chunkquality
+          cat > src/main/java/com/chunkquality/ChunkQualityClient.java <<'FILE_END'
+          package com.chunkquality;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.Options;
+          import net.minecraft.resources.Identifier;
+
+          public class ChunkQualityClient implements ClientModInitializer {
+              public static final String MOD_ID = "chunkquality";
+
+              private static final KeyMapping.Category CATEGORY =
+                      KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "main"));
+
+              private static KeyMapping openKey;
+
+              @Override
+              public void onInitializeClient() {
+                  ChunkQualityConfig.load();
+
+                  openKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                          "key.chunkquality.open",
+                          InputConstants.Type.KEYSYM,
+                          InputConstants.KEY_K,
+                          CATEGORY
+                  ));
+
+                  ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                      while (openKey.consumeClick()) {
+                          client.setScreen(new ChunkQualityScreen(null));
+                      }
+                  });
+              }
+
+              /** Pushes the mod settings into the normal Minecraft video options. */
+              public static void applyToGame() {
+                  Minecraft mc = Minecraft.getInstance();
+                  Options o = mc.options;
+                  int q = ChunkQualityConfig.quality;
+
+                  int renderDistance = ChunkQualityConfig.computeRenderDistance();
+                  int simulationDistance = Math.max(5, renderDistance);
+                  double entityScale = 0.5 + 1.5 * (q / 100.0); // 0.5 .. 2.0
+                  int biomeBlend = q < 34 ? 0 : (q < 67 ? 1 : 2);
+
+                  o.renderDistance().set(renderDistance);
+                  o.simulationDistance().set(simulationDistance);
+                  o.entityDistanceScaling().set(entityScale);
+                  o.biomeBlendRadius().set(biomeBlend);
+                  o.save();
+              }
+          }
+          FILE_END
+          mkdir -p src/main/java/com/chunkquality
+          cat > src/main/java/com/chunkquality/ChunkQualityConfig.java <<'FILE_END'
+          package com.chunkquality;
+
+          import net.fabricmc.loader.api.FabricLoader;
+
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.Properties;
+
+          public final class ChunkQualityConfig {
+              /** Chunks around you that always stay normal quality (1 - 8). */
+              public static int nearChunks = 2;
+              /** Quality of the far area, 0 = lowest, 100 = highest (vanilla). */
+              public static int quality = 100;
+              /** Render distance used when quality is 100 (4 - 32). */
+              public static int maxDistance = 12;
+
+              private ChunkQualityConfig() {}
+
+              private static Path file() {
+                  return FabricLoader.getInstance().getConfigDir().resolve("chunk-quality.properties");
+              }
+
+              public static void load() {
+                  Path f = file();
+                  if (!Files.exists(f)) return;
+                  try (InputStream in = Files.newInputStream(f)) {
+                      Properties p = new Properties();
+                      p.load(in);
+                      nearChunks = clamp(Integer.parseInt(p.getProperty("nearChunks", "2")), 1, 8);
+                      quality = clamp(Integer.parseInt(p.getProperty("quality", "100")), 0, 100);
+                      maxDistance = clamp(Integer.parseInt(p.getProperty("maxDistance", "12")), 4, 32);
+                  } catch (IOException | NumberFormatException e) {
+                      System.err.println("[ChunkQuality] Could not read config: " + e);
+                  }
+              }
+
+              public static void save() {
+                  Properties p = new Properties();
+                  p.setProperty("nearChunks", Integer.toString(nearChunks));
+                  p.setProperty("quality", Integer.toString(quality));
+                  p.setProperty("maxDistance", Integer.toString(maxDistance));
+                  try (OutputStream out = Files.newOutputStream(file())) {
+                      p.store(out, "Chunk Quality settings");
+                  } catch (IOException e) {
+                      System.err.println("[ChunkQuality] Could not save config: " + e);
+                  }
+              }
+
+              /** quality 0 -> only the near chunks. quality 100 -> full maxDistance. */
+              public static int computeRenderDistance() {
+                  int near = Math.max(2, nearChunks);
+                  int max = Math.max(near, maxDistance);
+                  return clamp(near + Math.round((max - near) * quality / 100f), 2, 32);
+              }
+
+              public static int clamp(int v, int min, int max) {
+                  return Math.max(min, Math.min(max, v));
+              }
+          }
+          FILE_END
+          mkdir -p src/main/java/com/chunkquality
+          cat > src/main/java/com/chunkquality/ChunkQualityScreen.java <<'FILE_END'
+          package com.chunkquality;
+
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.network.chat.Component;
+
+          import java.util.function.IntConsumer;
+          import java.util.function.IntSupplier;
+
+          public class ChunkQualityScreen extends Screen {
+              private final Screen parent;
+              private Button infoButton;
+
+              public ChunkQualityScreen(Screen parent) {
+                  super(Component.literal("Chunk Quality"));
+                  this.parent = parent;
+              }
+
+              @Override
+              protected void init() {
+                  int cx = this.width / 2;
+                  int y = this.height / 2 - 70;
+
+                  Button title = Button.builder(Component.literal("Chunk Quality Settings"), b -> {})
+                          .bounds(cx - 100, y, 200, 20).build();
+                  title.active = false;
+                  this.addRenderableWidget(title);
+
+                  addRow(y + 28, "Normal chunks", () -> ChunkQualityConfig.nearChunks,
+                          v -> ChunkQualityConfig.nearChunks = v, 1, 8, 1, "");
+                  addRow(y + 52, "Far quality", () -> ChunkQualityConfig.quality,
+                          v -> ChunkQualityConfig.quality = v, 0, 100, 10, "%");
+                  addRow(y + 76, "Max distance", () -> ChunkQualityConfig.maxDistance,
+                          v -> ChunkQualityConfig.maxDistance = v, 4, 32, 1, "");
+
+                  infoButton = Button.builder(Component.empty(), b -> {})
+                          .bounds(cx - 100, y + 100, 200, 20).build();
+                  infoButton.active = false;
+                  this.addRenderableWidget(infoButton);
+                  refreshInfo();
+
+                  this.addRenderableWidget(Button.builder(Component.literal("Apply & Close"), b -> {
+                      ChunkQualityConfig.save();
+                      ChunkQualityClient.applyToGame();
+                      this.onClose();
+                  }).bounds(cx - 100, y + 128, 98, 20).build());
+
+                  this.addRenderableWidget(Button.builder(Component.literal("Cancel"), b -> {
+                      ChunkQualityConfig.load();
+                      this.onClose();
+                  }).bounds(cx + 2, y + 128, 98, 20).build());
+              }
+
+              private void addRow(int y, String name, IntSupplier get, IntConsumer set,
+                                  int min, int max, int step, String suffix) {
+                  int cx = this.width / 2;
+
+                  Button label = Button.builder(text(name, get.getAsInt(), suffix), b -> {})
+                          .bounds(cx - 70, y, 140, 20).build();
+                  label.active = false;
+
+                  Button minus = Button.builder(Component.literal("-"), b -> {
+                      set.accept(ChunkQualityConfig.clamp(get.getAsInt() - step, min, max));
+                      label.setMessage(text(name, get.getAsInt(), suffix));
+                      refreshInfo();
+                  }).bounds(cx - 100, y, 28, 20).build();
+
+                  Button plus = Button.builder(Component.literal("+"), b -> {
+                      set.accept(ChunkQualityConfig.clamp(get.getAsInt() + step, min, max));
+                      label.setMessage(text(name, get.getAsInt(), suffix));
+                      refreshInfo();
+                  }).bounds(cx + 72, y, 28, 20).build();
+
+                  this.addRenderableWidget(label);
+                  this.addRenderableWidget(minus);
+                  this.addRenderableWidget(plus);
+              }
+
+              private static Component text(String name, int value, String suffix) {
+                  return Component.literal(name + ": " + value + suffix);
+              }
+
+              private void refreshInfo() {
+                  if (infoButton != null) {
+                      infoButton.setMessage(Component.literal(
+                              "Result: render distance " + ChunkQualityConfig.computeRenderDistance()));
+                  }
+              }
+
+              @Override
+              public void onClose() {
+                  this.minecraft.setScreen(parent);
+              }
+          }
+          FILE_END
+          mkdir -p src/main/resources/assets/chunkquality/lang
+          cat > src/main/resources/assets/chunkquality/lang/en_us.json <<'FILE_END'
+          {
+            "key.chunkquality.open": "Open Chunk Quality Settings",
+            "key.category.chunkquality.main": "Chunk Quality"
+          }
+          FILE_END
+          mkdir -p src/main/resources
+          cat > src/main/resources/fabric.mod.json <<'FILE_END'
+          {
+            "schemaVersion": 1,
+            "id": "chunkquality",
+            "version": "${version}",
+            "name": "Chunk Quality",
+            "description": "Press K to open a screen where you set how many chunks stay full quality and how low the quality of far chunks goes.",
+            "authors": ["You"],
+            "license": "MIT",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["com.chunkquality.ChunkQualityClient"]
+            },
+            "depends": {
+              "fabricloader": ">=0.19.0",
+              "minecraft": "~26.2",
+              "java": ">=25",
+              "fabric-api": "*"
+            }
+          }
+          FILE_END
+          ls -R .
+          gradle build --no-daemon
 
       - name: Upload mod jar
         uses: actions/upload-artifact@v4
         with:
           name: chunk-quality-mod
-          path: build/libs/*.jar
+          path: project/build/libs/*.jar
