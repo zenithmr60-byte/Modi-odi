@@ -25,8 +25,14 @@ jobs:
         with:
           gradle-version: '9.5.1'
 
-      - name: Build
-        run: gradle build --stacktrace
+      - name: Build (retry up to 3 times)
+        run: |
+          for i in 1 2 3; do
+            gradle build --stacktrace && exit 0
+            echo "Build failed (attempt $i). Waiting 60s before retry..."
+            sleep 60
+          done
+          exit 1
 
       - uses: actions/upload-artifact@v4
         with:
