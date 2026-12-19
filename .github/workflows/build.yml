@@ -1,45 +1,38 @@
-name: build
-on: [push, workflow_dispatch]
-permissions:
-  contents: write
+name: Build Far Lite
+
+on:
+  push:
+  workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Unpack project zip (only if present)
+        run: |
+          for z in farlite-project*.zip; do
+            if [ -f "$z" ]; then unzip -o "$z"; fi
+          done
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 25
-      - name: Unzip the newest clearview-v*.zip
-        id: zip
-        run: |
-          ZIP=$(ls clearview-v*.zip | sort -V | tail -1)
-          echo "Using $ZIP"
-          unzip -o "$ZIP"
-          VERSION=$(echo "$ZIP" | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-      - run: chmod +x clearview/gradlew
-      - name: Build (tries 3 times if a download times out)
-        run: |
-          cd clearview
-          for i in 1 2 3; do
-            ./gradlew build -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.http.connectionTimeout=120000 && exit 0
-            echo "Attempt $i failed, trying again..."
-            sleep 20
-          done
-          exit 1
-      - name: Collect the jar
-        run: |
-          mkdir -p out
-          cp clearview/build/libs/clearview-*.jar out/
-          rm -f out/*-sources.jar
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.1'
+
+      - name: Build
+        run: gradle build --stacktrace
+
       - uses: actions/upload-artifact@v4
         with:
-          name: clearview-mod
-          path: out/*.jar
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.zip.outputs.version }}
-          name: Clear View ${{ steps.zip.outputs.version }}
-          files: out/*.jar
+          name: farlite-jar
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
+            !build/libs/*-dev.jar
+          if-no-files-found: error
