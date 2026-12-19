@@ -20,7 +20,15 @@ jobs:
           VERSION=$(echo "$ZIP" | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - run: chmod +x clearview/gradlew
-      - run: cd clearview && ./gradlew build
+      - name: Build (tries 3 times if a download times out)
+        run: |
+          cd clearview
+          for i in 1 2 3; do
+            ./gradlew build -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.http.connectionTimeout=120000 && exit 0
+            echo "Attempt $i failed, trying again..."
+            sleep 20
+          done
+          exit 1
       - name: Collect the jar
         run: |
           mkdir -p out
